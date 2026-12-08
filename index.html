@@ -3,6 +3,7 @@
 <meta name="claude:search" content="Free practice MCQ test for MSBTE 315363 Emerging Trends in Mechanical Engineering with a 70 question timed exam simulation and unit-wise practice. Covers green fuels, manufacturing data analytics, autonomous vehicles, maintenance and agriculture engineering, with instant right or wrong feedback.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <script defer src="/_vercel/insights/script.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <meta name="theme-color" content="#f5f5f7">
 <style>
 :root{--bg:#f5f5f7;--card:#fff;--ink:#1d1d1f;--mut:#6e6e73;--line:rgba(0,0,0,.09);--acc:#0071e3;--ok:#248a3d;--okb:#e6f7ea;--bad:#d70015;--badb:#ffecee;--glass:rgba(245,245,247,.72);--sh:0 4px 24px rgba(0,0,0,.06);box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -505,6 +506,14 @@ const tot=U.reduce((n,u)=>n+u[1].length,0);
 let Q,i,score,wrong,done,mode,tm,left,best={};
 try{best=JSON.parse(localStorage.getItem('etm_best')||'{}')}catch(e){}
 let hist=[],who='',t0=0,pid='',board='exam';
+const SUPABASE_URL="https://mbtomjejszfompmhhkqu.supabase.co", SUPABASE_KEY="sb_publishable_VXesUvDJ-jPsQS7-xO2JXQ_uSarmUl7";
+const sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+let sbUser=null;
+const sbReady=sb.auth.getSession().then(async ({data})=>{
+  if(data.session){sbUser=data.session.user;return sbUser;}
+  const {data:authData,error}=await sb.auth.signInAnonymously();
+  if(error)throw error;sbUser=authData.user;return sbUser;
+});
 try{hist=JSON.parse(localStorage.getItem('etm_hist')||'[]')}catch(e){}
 try{who=localStorage.getItem('etm_name')||''}catch(e){}
 try{pid=localStorage.getItem('etm_id')||''}catch(e){}
@@ -519,12 +528,30 @@ async function loadLB(b){
  board=b;document.querySelectorAll('.tb').forEach(x=>x.classList.toggle('on',x.dataset.b===b));
  const box=$('#lbx');if(!box)return;
  try{
-  const r=await fetch('/api/scores?board='+b+'&id='+encodeURIComponent(pid));if(!r.ok)throw 0;const d=await r.json();
+  await sbReady;
+  const {data,error}=await sb.from('leaderboard_scores').select('user_id,display_name,board,score,total,percent,duration_seconds,updated_at').eq('board',b).order('percent',{ascending:false}).order('score',{ascending:false}).order('duration_seconds',{ascending:true}).limit(100);
+  if(error)throw error;
   const md=['🥇','🥈','🥉'];
-  box.innerHTML=d.length?d.map((h,k)=>`<div class="lr${h.me?' me':''}"><span class="rk">${md[k]||k+1}</span><span class="who"><b>${esc(h.name)}${h.me?' (you)':''}</b><small>${ML(h.mode)}, ${new Date(h.d).toLocaleDateString()}, ${Math.max(1,Math.round(h.t/60))} min</small></span><span class="sc">${h.p}%<small>${h.s} / ${h.n}</small></span></div>`).join(''):'<p class="hint">No scores yet. Finish a test and be the first!</p>';
- }catch(e){box.innerHTML='<p class="hint">The leaderboard is not available right now.</p>'}
+  box.innerHTML=data.length?data.map((h,k)=>{const me=h.user_id===sbUser.id;return `<div class="lr${me?' me':''}"><span class="rk">${md[k]||k+1}</span><span class="who"><b>${esc(h.display_name)}${me?' (you)':''}</b><small>Updated ${new Date(h.updated_at).toLocaleDateString()}</small></span><span class="sc">${h.percent}%<small>${h.score} / ${h.total}</small></span></div>`}).join(''):'<p class="hint">No scores yet. Finish a test and be the first!</p>';
+ }catch(e){console.error('Leaderboard load failed:',e);box.innerHTML='<p class="hint">Leaderboard unavailable. Check Supabase setup and anonymous sign-in.</p>'}
 }
-async function post(r){try{const x=await fetch('/api/scores',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:pid,name:who,mode:r.m,s:r.s,n:r.n,t:r.t})});return x.ok?await x.json():null}catch(e){return null}}
+async function post(r){
+ try{
+  await sbReady;
+  const row={user_id:sbUser.id,display_name:who,board:r.m==='exam'?'exam':'practice',score:r.s,total:r.n,duration_seconds:Math.max(1,r.t),updated_at:new Date().toISOString()};
+  const {data:old,error:readError}=await sb.from('leaderboard_scores').select('score,total,percent,duration_seconds').eq('user_id',sbUser.id).eq('board',row.board).maybeSingle();
+  if(readError)throw readError;
+  const newPercent=Math.round(row.score*100/row.total);
+  if(old && (old.percent>newPercent || (old.percent===newPercent && old.score>=row.score)))return {rank:null,total:null};
+  const {error}=await sb.from('leaderboard_scores').upsert(row,{onConflict:'user_id,board'});
+  if(error)throw error;
+  await loadLB(board);
+  const {data:ranked,error:rankError}=await sb.from('leaderboard_scores').select('user_id').eq('board',row.board).order('percent',{ascending:false}).order('score',{ascending:false}).order('duration_seconds',{ascending:true}).limit(1000);
+  if(rankError)throw rankError;
+  const rank=ranked.findIndex(x=>x.user_id===sbUser.id)+1;
+  return {rank:rank||null,total:ranked.length};
+ }catch(e){console.error('Score submission failed:',e);return null}
+}
 function ask(){
  app.innerHTML=`<main class="wrap"><header class="hero"><p class="kick">Welcome</p><h1>What is your name?</h1><p>Your name appears on the class leaderboard next to your scores.</p></header><div class="card" style="max-width:420px;margin:0 auto"><div class="nm"><input id="nm" maxlength="20" placeholder="Your name" autocomplete="name" value="${esc(who)}"></div><p class="hint" id="ne" style="margin:0 0 12px"></p><div class="row" style="margin:0"><button class="btn" id="ok">Continue</button></div></div></main>`;
  const go=()=>{const v=$('#nm').value.replace(/[^\p{L}\p{N} ._-]/gu,'').trim().slice(0,20);if(v.length<2){$('#ne').textContent='Please enter at least 2 letters or numbers.';return}who=v;try{localStorage.setItem('etm_name',who)}catch(e){}home()};
